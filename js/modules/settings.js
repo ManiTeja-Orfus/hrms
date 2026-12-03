@@ -1,7 +1,7 @@
 Modules.settings = {
   SECTIONS: [['companies', 'Company Configuration', 'building-2'], ['departments', 'Department Configuration', 'network'], ['designations', 'Designation Configuration', 'badge'], ['locations', 'Location Configuration', 'map-pin'],
     ['shifts', 'Shift Configuration', 'clock'], ['categories', 'Employment Categories & Types', 'tags'], ['email', 'Email Domain Configuration', 'at-sign'], ['empid', 'Employee ID Configuration', 'hash'],
-    ['workflow', 'Approval Workflow Configuration', 'git-pull-request'], ['payroll', 'Payroll Configuration', 'banknote'], ['components', 'Salary Component Configuration', 'puzzle'], ['templates', 'Transfer Template Configuration', 'layout-template'],
+    ['workflow', 'Approval Workflow Configuration', 'git-pull-request'], ['payrollProfiles', 'Company Payroll Profiles', 'building-2'], ['payCalendars', 'Pay Calendars', 'calendar-days'], ['statutoryRules', 'India Statutory Rule Masters', 'landmark'], ['payroll', 'Payroll Calculation Settings (demo)', 'banknote'], ['components', 'Salary Component Configuration', 'puzzle'], ['templates', 'Transfer Template Configuration', 'layout-template'],
     ['holidays', 'Holiday Calendar', 'calendar-heart'], ['users', 'User & Role Management', 'shield-check'], ['audit', 'Audit Log', 'scroll-text']],
   render(el, ctx) {
     const sec = ctx.view === 'audit' ? 'audit' : (ctx.query.s || 'companies'); const cur = this.SECTIONS.find(s => s[0] === sec) || this.SECTIONS[0];
@@ -45,6 +45,85 @@ Modules.settings = {
       { section: 'Fixed workflows (reference)' }, { name: 'x', label: 'Payroll', type: 'html', col: 12, html: '<div class="small">Draft → Processing → Review (Company HR) → Pending Approval → Approved (Group HR) → Finalized</div>' }, { name: 'y', label: 'Leave (external app)', type: 'html', col: 12, html: '<div class="small">Employee → Reporting Manager → HR – managed in the Leave Management application, not in HRMS</div>' }, { name: 'z', label: 'Final settlement', type: 'html', col: 12, html: '<div class="small">Draft → HR Review → Finance Review → Group HR Approval → Settled</div>' }],
       w, v => { const s = Settings.get(); ['companyHrApproveOnboarding', 'companyHrApproveTransfers', 'companyHrApproveExit'].forEach(k => s.workflow[k] = v[k]); Settings.save(s); });
   },
+  payrollProfiles(box, t) {
+    const draw = () => {
+      const rows = Settings.get().payrollProfiles || [];
+      box.innerHTML = UI.alert('info', 'Maintain one effective-dated statutory profile per legal entity. Registration fields are blank demo placeholders; add verified company data before use.') + UI.card(t, '<div id="ppT"></div>', `<button class="btn btn-primary btn-sm" data-new>${UI.ic('plus')} Add profile</button>`, { p0: true });
+      new DataTable(box.querySelector('#ppT'), { rows, search: false, columns: [
+        { key: 'company', label: 'Legal entity', value: r => Org.cname(r.companyId) }, { key: 'location', label: 'Establishment / location', value: r => r.locationId === 'ALL' ? 'Company default' : Org.lname(r.locationId) }, { key: 'state', label: 'State / jurisdiction' }, { key: 'pan', label: 'PAN', value: r => r.pan || '—' }, { key: 'tan', label: 'TAN', value: r => r.tan || '—' },
+        { key: 'pf', label: 'PF registration', value: r => r.pfCode || '—' }, { key: 'esi', label: 'ESI registration', value: r => r.esiCode || '—' }, { key: 'pt', label: 'PT registration', value: r => r.ptRegistration || '—' },
+        { key: 'cal', label: 'Calendar', value: r => (Settings.get().payCalendars.find(c => c.id === r.calendarId) || {}).name || '—' }, { key: 'dates', label: 'Effective', value: r => `${U.fd(r.effectiveFrom)} – ${U.fd(r.effectiveTo)}` }, { key: 'status', label: 'Status', render: r => UI.badge(r.status) }, { label: '', render: r => `<button class="btn btn-xs" data-ed="${U.esc(r.id)}">Edit</button>` }
+      ] });
+      const edit = r => UI.modal({ title: r ? 'Edit payroll profile' : 'Add payroll profile', size: 'lg', body: UI.form([
+        { name: 'companyId', label: 'Legal entity', type: 'select', options: Org.companies(true).map(c => ({ value: c.id, label: Org.cname(c.id) })), required: true, col: 4 }, { name: 'locationId', label: 'Establishment / location', type: 'select', options: [{ value: 'ALL', label: 'Company default' }, ...Org.locs(null, true).map(l => ({ value: l.id, label: Org.cname(l.companyId) + ' · ' + l.name }))], required: true, col: 4 }, { name: 'state', label: 'State / jurisdiction', required: true, col: 4 },
+        { name: 'pan', label: 'PAN', col: 4 }, { name: 'tan', label: 'TAN', col: 4 }, { name: 'pfCode', label: 'PF establishment code', col: 4 }, { name: 'esiCode', label: 'ESI employer code', col: 4 },
+        { name: 'ptRegistration', label: 'Professional Tax registration', col: 4 }, { name: 'lwfRegistration', label: 'Labour Welfare Fund registration', col: 4 },
+        { name: 'calendarId', label: 'Pay calendar', type: 'select', options: (Settings.get().payCalendars || []).map(c => ({ value: c.id, label: c.name })), required: true, col: 6 },
+        { name: 'effectiveFrom', label: 'Effective from', type: 'date', required: true, col: 3 }, { name: 'effectiveTo', label: 'Effective to', type: 'date', col: 3 }, { name: 'status', label: 'Status', type: 'select', options: ['Draft', 'Active', 'Inactive'], required: true, col: 4 }
+      ], r || { companyId: Org.companies(true)[0]?.id, locationId: 'ALL', state: 'Andhra Pradesh', calendarId: (Settings.get().payCalendars[0] || {}).id, effectiveFrom: U.today(), status: 'Draft' }), buttons: [
+        { label: 'Cancel' }, { label: 'Save', cls: 'btn-primary', action: m => { if (!UI.validate(m.body)) return false; const v = UI.readForm(m.body); const all = Settings.get().payrollProfiles || [];
+          if (v.locationId !== 'ALL' && Org.loc(v.locationId)?.companyId !== v.companyId) { UI.toast('Choose a location that belongs to the selected company.', 'error'); return false; }
+          if (all.some(x => x.id !== (r && r.id) && x.companyId === v.companyId && x.locationId === v.locationId && x.effectiveFrom <= (v.effectiveTo || '9999-12-31') && (!x.effectiveTo || x.effectiveTo >= v.effectiveFrom))) { UI.toast('This company location already has a profile covering that effective date.', 'error'); return false; }
+          if (r) Object.assign(r, v); else all.push(Object.assign({ id: U.uid('PP') }, v)); const s = Settings.get(); s.payrollProfiles = all; Settings.save(s); App.audit('Payroll profile', v.companyId, r ? 'Updated' : 'Created', v.effectiveFrom); draw(); UI.icons();
+        } }
+      ] });
+      box.onclick = e => { if (e.target.closest('[data-new]')) edit(null); const b = e.target.closest('[data-ed]'); if (b) edit(rows.find(x => x.id === b.dataset.ed)); };
+    };
+    draw();
+  },
+  payCalendars(box, t) {
+    const draw = () => {
+      const rows = Settings.get().payCalendars || [];
+      box.innerHTML = UI.alert('info', 'Pay calendars define the period, pay date, attendance cut-off, and proration basis. Payroll runs should retain the calendar version used.') + UI.card(t, '<div id="pcT"></div>', `<button class="btn btn-primary btn-sm" data-new>${UI.ic('plus')} Add calendar</button>`, { p0: true });
+      new DataTable(box.querySelector('#pcT'), { rows, search: false, columns: [
+        { key: 'code', label: 'Code' }, { key: 'name', label: 'Calendar' }, { key: 'company', label: 'Company scope', value: r => r.companyId === 'ALL' ? 'All companies' : Org.cname(r.companyId) }, { key: 'start', label: 'Period starts', value: r => `Day ${r.periodStartDay}` },
+        { key: 'pay', label: 'Pay date', value: r => `${r.payDayOffset} days after period end` }, { key: 'cutoff', label: 'Attendance cut-off', value: r => `Day ${r.attendanceCutoffDay}` }, { key: 'basis', label: 'Proration basis', value: r => r.lopBasis === 'FIXED30' ? 'Fixed 30 days' : 'Calendar days' },
+        { key: 'dates', label: 'Effective', value: r => `${U.fd(r.effectiveFrom)} – ${U.fd(r.effectiveTo)}` }, { key: 'status', label: 'Status', render: r => UI.badge(r.status) }, { label: '', render: r => `<button class="btn btn-xs" data-ed="${U.esc(r.id)}">Edit</button>` }
+      ] });
+      const edit = r => UI.modal({ title: r ? 'Edit pay calendar' : 'Add pay calendar', body: UI.form([
+        { name: 'code', label: 'Code', required: true, pattern: '^[A-Z0-9_-]{2,16}$', disabled: !!r, col: 4 }, { name: 'name', label: 'Name', required: true, col: 8 },
+        { name: 'companyId', label: 'Company scope', type: 'select', options: [{ value: 'ALL', label: 'All companies' }, ...Org.companies(true).map(c => ({ value: c.id, label: Org.cname(c.id) }))], required: true, col: 4 },
+        { name: 'periodStartDay', label: 'Period start day', type: 'number', min: 1, max: 28, required: true, col: 4 }, { name: 'payDayOffset', label: 'Pay days after period end', type: 'number', min: 0, max: 31, required: true, col: 4 },
+        { name: 'attendanceCutoffDay', label: 'Attendance cut-off day', type: 'number', min: 1, max: 31, required: true, col: 4 }, { name: 'lopBasis', label: 'Proration basis', type: 'select', options: [{ value: 'CALENDAR', label: 'Calendar days' }, { value: 'FIXED30', label: 'Fixed 30 days' }], required: true, col: 4 },
+        { name: 'effectiveFrom', label: 'Effective from', type: 'date', required: true, col: 4 }, { name: 'effectiveTo', label: 'Effective to', type: 'date', col: 4 }, { name: 'status', label: 'Status', type: 'select', options: ['Draft', 'Active', 'Inactive'], required: true, col: 4 }
+      ], r || { companyId: 'ALL', periodStartDay: 1, payDayOffset: 5, attendanceCutoffDay: 25, lopBasis: 'CALENDAR', effectiveFrom: U.today(), status: 'Active' }), buttons: [
+        { label: 'Cancel' }, { label: 'Save', cls: 'btn-primary', action: m => { if (!UI.validate(m.body)) return false; const v = UI.readForm(m.body); const all = Settings.get().payCalendars || [];
+          if (!r && all.some(x => x.code === v.code)) { UI.toast('Calendar code already exists.', 'error'); return false; }
+          if (all.some(x => x.id !== (r && r.id) && x.code === v.code && x.companyId === v.companyId && x.effectiveFrom <= (v.effectiveTo || '9999-12-31') && (!x.effectiveTo || x.effectiveTo >= v.effectiveFrom))) { UI.toast('This calendar already has a version covering those dates for that company scope.', 'error'); return false; }
+          if (r) Object.assign(r, v); else all.push(Object.assign({ id: U.uid('CAL') }, v)); const s = Settings.get(); s.payCalendars = all; Settings.save(s); App.audit('Pay calendar', v.code, r ? 'Updated' : 'Created', v.effectiveFrom); draw(); UI.icons();
+        } }
+      ] });
+      box.onclick = e => { if (e.target.closest('[data-new]')) edit(null); const b = e.target.closest('[data-ed]'); if (b) edit(rows.find(x => x.id === b.dataset.ed)); };
+    };
+    draw();
+  },
+  statutoryRules(box, t) {
+    const draw = () => {
+      const rows = Settings.get().statutoryRules || [];
+      box.innerHTML = UI.alert('warn', 'Demo rule records are drafts and are not compliance advice. Verify eligibility, wage bases, rates, state applicability, and effective dates before activating a rule. Active PF, ESI, and PT rule versions can drive the prototype calculator when company and jurisdiction match; LWF and income-tax records are reference masters only.') + UI.card(t, '<div id="srT"></div>', `<button class="btn btn-primary btn-sm" data-new>${UI.ic('plus')} Add rule version</button>`, { p0: true });
+      new DataTable(box.querySelector('#srT'), { rows, search: false, columns: [
+        { key: 'code', label: 'Code' }, { key: 'name', label: 'Rule' }, { key: 'jurisdiction', label: 'Jurisdiction' }, { key: 'scope', label: 'Company', value: r => r.companyId === 'ALL' ? 'All companies' : Org.cname(r.companyId) },
+        { key: 'rates', label: 'Rates / parameters', value: r => [r.employeeRate != null ? `Employee ${r.employeeRate}%` : '', r.employerRate != null ? `Employer ${r.employerRate}%` : '', r.wageCeiling != null ? `Ceiling ₹${U.num(r.wageCeiling)}` : '', r.threshold != null ? `Threshold ₹${U.num(r.threshold)}` : ''].filter(Boolean).join(' · ') || (r.slabs ? `${r.slabs.length} slabs` : 'Configure rule') },
+        { key: 'year', label: 'Tax year', value: r => r.taxYear || '—' }, { key: 'dates', label: 'Effective', value: r => `${U.fd(r.effectiveFrom)} – ${U.fd(r.effectiveTo)}` }, { key: 'status', label: 'Status', render: r => UI.badge(r.status) }, { label: '', render: r => `<button class="btn btn-xs" data-ed="${U.esc(r.id)}">Edit</button>` }
+      ] });
+      const edit = r => UI.modal({ title: r ? 'Edit rule version' : 'Add statutory rule', size: 'lg', body: UI.form([
+        { name: 'code', label: 'Rule code', type: 'select', options: ['PF', 'ESI', 'PT', 'LWF', 'TDS', 'BONUS', 'GRATUITY'], required: true, col: 4 }, { name: 'name', label: 'Rule name', required: true, col: 8 },
+        { name: 'jurisdiction', label: 'Jurisdiction (India / state)', required: true, col: 6 }, { name: 'companyId', label: 'Company scope', type: 'select', options: [{ value: 'ALL', label: 'All companies' }, ...Org.companies(true).map(c => ({ value: c.id, label: Org.cname(c.id) }))], required: true, col: 6 },
+        { name: 'employeeRate', label: 'Employee rate (%)', type: 'number', step: 0.01, min: 0, col: 4 }, { name: 'employerRate', label: 'Employer rate (%)', type: 'number', step: 0.01, min: 0, col: 4 }, { name: 'wageCeiling', label: 'Wage ceiling (₹)', type: 'number', min: 0, col: 4 }, { name: 'applyCeiling', label: 'Apply wage ceiling', type: 'checkbox', col: 4 },
+        { name: 'threshold', label: 'Eligibility / contribution threshold (₹)', type: 'number', min: 0, col: 6 }, { name: 'ptSlabs', label: 'PT slabs (upto:amount, blank upto = above)', col: 12, help: 'Example format only: 15000:0, 20000:150, :200. Verify state rules before activation.' }, { name: 'taxYear', label: 'Tax year (where applicable)', col: 3 }, { name: 'regime', label: 'Regime (where applicable)', col: 3 },
+        { name: 'source', label: 'Source / review note', required: true, col: 12 }, { name: 'effectiveFrom', label: 'Effective from', type: 'date', required: true, col: 4 }, { name: 'effectiveTo', label: 'Effective to', type: 'date', col: 4 },
+        { name: 'status', label: 'Status', type: 'select', options: ['Draft', 'Approved', 'Active', 'Inactive'], required: true, col: 4 }
+      ], Object.assign({ code: 'PF', jurisdiction: 'India', companyId: 'ALL', source: 'Needs statutory review', effectiveFrom: U.today(), status: 'Draft', ptSlabs: ((r && r.slabs) || []).map(x => (x.upto ?? '') + ':' + x.amount).join(', ') }, r || {})), buttons: [
+        { label: 'Cancel' }, { label: 'Save', cls: 'btn-primary', action: m => { if (!UI.validate(m.body)) return false; const v = UI.readForm(m.body); if (v.effectiveTo && v.effectiveTo < v.effectiveFrom) { UI.toast('Effective-to must be on or after effective-from.', 'error'); return false; }
+          ['employeeRate', 'employerRate', 'wageCeiling', 'threshold'].forEach(k => v[k] = v[k] === '' ? null : +v[k]); v.slabs = (v.ptSlabs || '').split(',').map(x => x.trim()).filter(Boolean).map(x => { const [u, a] = x.split(':'); return { upto: u === '' ? null : +u, amount: +a || 0 }; }); delete v.ptSlabs; const all = Settings.get().statutoryRules || [];
+          if (all.some(x => x.id !== (r && r.id) && x.code === v.code && x.companyId === v.companyId && x.jurisdiction === v.jurisdiction && x.effectiveFrom <= (v.effectiveTo || '9999-12-31') && (!x.effectiveTo || x.effectiveTo >= v.effectiveFrom))) { UI.toast('A rule version already covers those dates for this company and jurisdiction.', 'error'); return false; }
+          if (r) { Object.assign(r, v); } else all.push(Object.assign({ id: U.uid('RULE'), applyCeiling: false, taxYear: '', regime: '' }, v)); const s = Settings.get(); s.statutoryRules = all; Settings.save(s); App.audit('Statutory rule', v.code, r ? 'Updated' : 'Created', `${v.jurisdiction} · ${v.effectiveFrom} · ${v.status}`); draw(); UI.icons();
+        } }
+      ] });
+      box.onclick = e => { if (e.target.closest('[data-new]')) edit(null); const b = e.target.closest('[data-ed]'); if (b) edit(rows.find(x => x.id === b.dataset.ed)); };
+    };
+    draw();
+  },
   payroll(box, t) {
     const p = Settings.get().payroll, st = Settings.get().settlement;
     this.formCard(box, t, [{ section: 'Attendance & LOP' }, { name: 'lopBasis', label: 'Per-day salary basis', type: 'select', options: [{ value: 'CALENDAR', label: 'Calendar days of the month' }, { value: 'FIXED30', label: 'Fixed 30 days' }], required: true, col: 4 }, { name: 'missingPunchAs', label: 'Missing punch treated as', type: 'select', options: ['Present', 'LOP'], required: true, col: 4 }, { name: 'halfDayLop', label: 'Half day LOP factor', type: 'number', step: 0.1, min: 0, max: 1, required: true, col: 4 },
@@ -58,20 +137,30 @@ Modules.settings = {
       v => { const s = Settings.get(); Object.assign(s.payroll, { lopBasis: v.lopBasis, missingPunchAs: v.missingPunchAs, halfDayLop: +v.halfDayLop }); s.payroll.pf = { enabled: v.pfEnabled, employeeRate: +v.pfEmp, employerRate: +v.pfEr, wageCeiling: +v.pfCeil, applyCeiling: v.pfApply }; s.payroll.esi = { enabled: v.esiEnabled, employeeRate: +v.esiEmp, employerRate: +v.esiEr, threshold: +v.esiTh };
         s.payroll.pt = { enabled: v.ptEnabled, slabs: v.ptSlabs.split(',').map(x => x.trim()).filter(Boolean).map(x => { const [u, a] = x.split(':'); return { upto: u === '' ? null : +u, amount: +a || 0 }; }) }; s.payroll.tds = { enabled: v.tdsEnabled, rate: +v.tdsRate, annualThreshold: +v.tdsTh };
         Object.assign(s.settlement, { encashmentEnabled: v.encEnabled, encashableTypes: v.encTypes.split(',').map(x => x.trim().toUpperCase()).filter(Boolean), encashBasis: v.encBasis, encashDivisor: +v.encDiv, maxEncashDays: +v.encMax, noticeRecoveryEnabled: v.nrEnabled, defaultAssetRecovery: +v.assetRec }); Settings.save(s); },
-      UI.alert('warn', 'Changes apply to payroll runs calculated after saving. Finalized runs keep their snapshot.'));
+      UI.alert('warn', 'These global settings are illustrative fallbacks. Matching active PF, ESI, and PT masters take precedence. Changes affect future calculations; finalized runs keep their snapshot.'));
+    box.insertAdjacentHTML('afterbegin', UI.alert('info', 'Company profiles, pay calendars, and statutory rule versions are maintained in the dedicated settings sections.'));
   },
   components(box, t) {
     const draw = () => {
       const cs = Settings.get().components;
-      box.innerHTML = UI.card(t, `<table class="tbl"><tr><th>Code</th><th>Name</th><th>Type</th><th>Calculation rule</th><th>Taxable</th><th>Active</th></tr>${cs.map((c, i) => `<tr><td class="mono">${c.code}</td><td><input class="inp" data-i="${i}" data-k="name" value="${U.esc(c.name)}"></td><td>${UI.badge(c.type, c.type === 'Earning' ? 'b-green' : 'b-red')}</td><td class="small">${U.esc(c.calc)}</td><td><input type="checkbox" data-i="${i}" data-k="taxable" ${c.taxable ? 'checked' : ''}></td><td><label class="switch"><input type="checkbox" data-i="${i}" data-k="active" ${c.active ? 'checked' : ''}><span></span></label></td></tr>`).join('')}</table>`, `<button class="btn btn-sm" data-add>${UI.ic('plus')} Add component</button><button class="btn btn-primary btn-sm" data-save>Save</button>`);
+      box.innerHTML = UI.alert('info', 'Component flags classify payroll treatment; they are not a substitute for reviewed statutory rules. Changes are effective from the configured date and do not rewrite finalized payroll snapshots.') + UI.card(t, `<div class="dt-wrap"><table class="tbl"><tr><th>Code</th><th>Component</th><th>Type</th><th>Tax treatment</th><th>PF wage</th><th>ESI wage</th><th>CTC</th><th>Effective from</th><th>Status</th><th></th></tr>${cs.map(c => `<tr><td class="mono">${U.esc(c.code)}</td><td>${U.esc(c.name)}</td><td>${UI.badge(c.type, c.type === 'Earning' ? 'b-green' : 'b-red')}</td><td>${U.esc(c.taxTreatment || (c.taxable ? 'Taxable' : 'Not taxable'))}</td><td>${c.pfWage ? 'Yes' : 'No'}</td><td>${c.esiWage ? 'Yes' : 'No'}</td><td>${c.ctcIncluded ? 'Yes' : 'No'}</td><td>${U.fd(c.effectiveFrom)}</td><td>${UI.badge(c.active ? 'Active' : 'Inactive')}</td><td><button class="btn btn-xs" data-ed="${U.esc(c.code)}">Edit</button></td></tr>`).join('')}</table></div>`, `<button class="btn btn-sm" data-add>${UI.ic('plus')} Add component</button>`);
       UI.icons();
     };
     draw();
-    box.onclick = e => {
-      if (e.target.closest('[data-save]')) { const s = Settings.get(); box.querySelectorAll('[data-i]').forEach(x => { s.components[+x.dataset.i][x.dataset.k] = x.type === 'checkbox' ? x.checked : x.value; }); Settings.save(s); UI.toast('Components saved'); }
-      if (e.target.closest('[data-add]')) UI.modal({ title: 'Add component', body: UI.form([{ name: 'code', label: 'Code', required: true, pattern: '^[A-Z]{2,6}$', msg: '2–6 capital letters', col: 4 }, { name: 'name', label: 'Name', required: true, col: 8 }, { name: 'type', label: 'Type', type: 'select', options: ['Earning', 'Deduction'], required: true }, { name: 'calc', label: 'Calculation rule', type: 'select', options: ['Variable – payroll input', 'Fixed (structure)', '% of basic', '% of gross'], required: true }]),
-        buttons: [{ label: 'Cancel' }, { label: 'Add', cls: 'btn-primary', action: m => { if (!UI.validate(m.body)) return false; const v = UI.readForm(m.body); const s = Settings.get(); if (s.components.some(c => c.code === v.code)) { UI.toast('Code exists', 'error'); return false; } s.components.push(Object.assign(v, { taxable: v.type === 'Earning', active: true })); Settings.save(s); draw(); } }] });
-    };
+    const edit = c => UI.modal({ title: c ? 'Edit salary component' : 'Add salary component', size: 'lg', body: UI.form([
+      { name: 'code', label: 'Code', required: true, pattern: '^[A-Z0-9_]{2,10}$', msg: '2–10 capital letters, numbers, or underscores', disabled: !!c, col: 4 }, { name: 'name', label: 'Name', required: true, col: 8 },
+      { name: 'type', label: 'Component type', type: 'select', options: ['Earning', 'Employee Deduction', 'Employer Contribution', 'Informational'], required: true, col: 4 },
+      { name: 'calc', label: 'Calculation method', type: 'select', options: ['Variable – payroll input', 'Fixed (structure)', '% of basic', '% of gross', 'Balancing component', 'Statutory rule'], required: true, col: 8 },
+      { name: 'taxTreatment', label: 'Income-tax treatment', type: 'select', options: ['Taxable', 'Not taxable', 'Regime dependent', 'Withholding', 'Pre-tax deduction'], required: true, col: 4 },
+      { name: 'pfWage', label: 'Include in PF wage basis', type: 'checkbox', col: 4 }, { name: 'esiWage', label: 'Include in ESI wage basis', type: 'checkbox', col: 4 }, { name: 'bonusWage', label: 'Include in bonus wage basis', type: 'checkbox', col: 4 }, { name: 'gratuityWage', label: 'Include in gratuity wage basis', type: 'checkbox', col: 4 }, { name: 'ctcIncluded', label: 'Include in CTC', type: 'checkbox', col: 4 },
+      { name: 'payslipOrder', label: 'Payslip display order', type: 'number', min: 0, required: true, col: 4 }, { name: 'effectiveFrom', label: 'Effective from', type: 'date', required: true, col: 4 }, { name: 'active', label: 'Active', type: 'checkbox', col: 4 }
+    ], c || { type: 'Earning', calc: 'Variable – payroll input', taxTreatment: 'Taxable', ctcIncluded: true, payslipOrder: 100, effectiveFrom: U.today(), active: true }), buttons: [
+      { label: 'Cancel' }, { label: 'Save', cls: 'btn-primary', action: m => { if (!UI.validate(m.body)) return false; const v = UI.readForm(m.body); const s = Settings.get();
+        if (!c && s.components.some(x => x.code === v.code)) { UI.toast('Component code already exists.', 'error'); return false; }
+        v.taxable = ['Taxable', 'Regime dependent'].includes(v.taxTreatment); if (c) Object.assign(c, v); else s.components.push(v); Settings.save(s); App.audit('Salary component', v.code, c ? 'Updated' : 'Created', `Effective ${v.effectiveFrom}`); draw(); UI.icons();
+      } }
+    ] });
+    box.onclick = e => { if (e.target.closest('[data-add]')) edit(null); const b = e.target.closest('[data-ed]'); if (b) edit(Settings.get().components.find(x => x.code === b.dataset.ed)); };
   },
   templates(box) {
     box.innerHTML = '<div id="tt"></div><div class="mt16" id="lt"></div>';

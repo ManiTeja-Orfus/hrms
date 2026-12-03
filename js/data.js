@@ -16,7 +16,27 @@ const REF = {
 };
 
 const Seed = {
-  ensure() { const m = DB.getObj('meta', null); if (!m || !m.seeded) this.run(); },
+  ensure() { const m = DB.getObj('meta', null); if (!m || !m.seeded) this.run(); else this.migrateSettings(); },
+  migrateSettings() {
+    const merge = (base, current) => {
+      if (Array.isArray(base)) return Array.isArray(current) ? current : base;
+      if (base && typeof base === 'object') {
+        const out = Object.assign({}, base, current || {});
+        Object.keys(base).forEach(k => { out[k] = merge(base[k], current && current[k]); });
+        return out;
+      }
+      return current === undefined ? base : current;
+    };
+    const current = Settings.get();
+    const upgraded = merge(this.defaultSettings(), current);
+    upgraded.payrollProfiles = (upgraded.payrollProfiles || []).map(x => Object.assign({ locationId: 'ALL' }, x));
+    const defaultsByCode = Object.fromEntries(this.defaultSettings().components.map(c => [c.code, c]));
+    upgraded.components = (upgraded.components || []).map(c => { const x = Object.assign({ taxTreatment: c.taxable ? 'Taxable' : 'Not taxable', pfWage: false, esiWage: false, bonusWage: false, gratuityWage: false, ctcIncluded: c.type === 'Earning', payslipOrder: 100, effectiveFrom: '2026-04-01' }, defaultsByCode[c.code] || {}, c); if (x.type === 'Deduction') x.type = 'Employee Deduction'; return x; });
+    this.defaultSettings().components.filter(c => !upgraded.components.some(x => x.code === c.code)).forEach(c => upgraded.components.push(c));
+    const structures = DB.all('structures');
+    if (structures.length && !structures.some(s => s.id === 'ORF-25K')) DB.insert('structures', { id: 'ORF-25K', name: 'Orfus ₹25,000 Gross Package', description: 'Orfus / Laila Group reference package from supplied CTC breakup', companyId: 'ORF', monthlyGross: 25000, ctcMonthly: 29010, ctcAnnual: 348100, componentRules: [{ code: 'BASIC', method: 'fixed', value: 13000 }, { code: 'HRA', method: 'fixed', value: 7500 }, { code: 'CONV', method: 'fixed', value: 4500 }], employerBenefits: [{ code: 'PF', name: 'Employer PF', monthly: 1560, annual: 18720 }, { code: 'ESI', name: 'Employer ESI', monthly: 423, annual: 5076 }, { code: 'BONUS', name: 'Bonus / Ex-gratia', monthly: 1400, annual: 16800 }, { code: 'GRATUITY', name: 'Gratuity', monthly: 625, annual: 7504 }], appliesTo: 'Staff', status: 'Active' });
+    if (JSON.stringify(current) !== JSON.stringify(upgraded)) Settings.save(upgraded);
+  },
   run() {
     DB.reset();
     DB.setObj('meta', { demoDate: '2026-12-31', seeded: true, version: 1 });
@@ -53,6 +73,7 @@ const Seed = {
     DB.replace('companies', companies); DB.replace('departments', departments); DB.replace('designations', designations);
     DB.replace('locations', locations); DB.replace('shifts', shifts); DB.replace('devices', devices);
     DB.replace('structures', [
+      { id: 'ORF-25K', name: 'Orfus ₹25,000 Gross Package', description: 'Orfus / Laila Group reference package from supplied CTC breakup', companyId: 'ORF', monthlyGross: 25000, ctcMonthly: 29010, ctcAnnual: 348100, componentRules: [{ code: 'BASIC', method: 'fixed', value: 13000 }, { code: 'HRA', method: 'fixed', value: 7500 }, { code: 'CONV', method: 'fixed', value: 4500 }], employerBenefits: [{ code: 'PF', name: 'Employer PF', monthly: 1560, annual: 18720 }, { code: 'ESI', name: 'Employer ESI', monthly: 423, annual: 5076 }, { code: 'BONUS', name: 'Bonus / Ex-gratia', monthly: 1400, annual: 16800 }, { code: 'GRATUITY', name: 'Gratuity', monthly: 625, annual: 7504 }], appliesTo: 'Staff', status: 'Active' },
       { id: 'STD', name: 'Standard Staff Structure', description: 'Basic 50% of gross, HRA 40% of basic', basicPct: 50, hraPct: 40, otherFixed: 1600, appliesTo: 'Staff', status: 'Active' },
       { id: 'MGT', name: 'Management Structure', description: 'Basic 40% of gross, HRA 50% of basic', basicPct: 40, hraPct: 50, otherFixed: 3000, appliesTo: 'Management', status: 'Active' },
       { id: 'WRK', name: 'Plant Worker Structure', description: 'Basic 60% of gross, HRA 20% of basic', basicPct: 60, hraPct: 20, otherFixed: 1000, appliesTo: 'Worker', status: 'Active' },
@@ -282,19 +303,35 @@ const Seed = {
         pt: { enabled: true, slabs: [{ upto: 15000, amount: 0 }, { upto: 20000, amount: 150 }, { upto: null, amount: 200 }] },
         tds: { enabled: true, rate: 5, annualThreshold: 1000000 }
       },
+      payrollProfiles: [
+        { id: 'PP-ORF', companyId: 'ORF', locationId: 'ALL', state: 'Andhra Pradesh', pan: '', tan: '', pfCode: '', esiCode: '', ptRegistration: '', lwfRegistration: '', calendarId: 'CAL-MONTHLY', status: 'Draft', effectiveFrom: '2026-04-01', effectiveTo: null },
+        { id: 'PP-LIN', companyId: 'LIN', locationId: 'ALL', state: 'Andhra Pradesh', pan: '', tan: '', pfCode: '', esiCode: '', ptRegistration: '', lwfRegistration: '', calendarId: 'CAL-MONTHLY', status: 'Draft', effectiveFrom: '2026-04-01', effectiveTo: null },
+        { id: 'PP-NUT', companyId: 'NUT', locationId: 'ALL', state: 'Andhra Pradesh', pan: '', tan: '', pfCode: '', esiCode: '', ptRegistration: '', lwfRegistration: '', calendarId: 'CAL-MONTHLY', status: 'Draft', effectiveFrom: '2026-04-01', effectiveTo: null }
+      ],
+      payCalendars: [
+        { id: 'CAL-MONTHLY', code: 'MONTHLY', name: 'Monthly Calendar', companyId: 'ALL', periodStartDay: 1, payDayOffset: 5, lopBasis: 'CALENDAR', attendanceCutoffDay: 25, status: 'Active', effectiveFrom: '2026-04-01', effectiveTo: null }
+      ],
+      statutoryRules: [
+        { id: 'RULE-PF-DEMO', code: 'PF', name: 'Provident Fund (demo baseline)', jurisdiction: 'India', companyId: 'ALL', employeeRate: 12, employerRate: 12, wageCeiling: 15000, applyCeiling: true, threshold: null, taxYear: '', regime: '', source: 'Prototype baseline; verify before use', status: 'Draft', effectiveFrom: '2026-04-01', effectiveTo: null },
+        { id: 'RULE-ESI-DEMO', code: 'ESI', name: 'Employees’ State Insurance (demo baseline)', jurisdiction: 'India', companyId: 'ALL', employeeRate: 0.75, employerRate: 3.25, wageCeiling: null, applyCeiling: false, threshold: 21000, taxYear: '', regime: '', source: 'Prototype baseline; verify before use', status: 'Draft', effectiveFrom: '2026-04-01', effectiveTo: null },
+        { id: 'RULE-PT-AP-DEMO', code: 'PT', name: 'Professional Tax (Andhra Pradesh)', jurisdiction: 'Andhra Pradesh', companyId: 'ALL', employeeRate: null, employerRate: null, wageCeiling: null, applyCeiling: false, threshold: null, slabs: [], taxYear: '', regime: '', source: 'Add reviewed state slabs before activation', status: 'Draft', effectiveFrom: '2026-04-01', effectiveTo: null },
+        { id: 'RULE-LWF-AP-DEMO', code: 'LWF', name: 'Labour Welfare Fund (Andhra Pradesh)', jurisdiction: 'Andhra Pradesh', companyId: 'ALL', employeeRate: null, employerRate: null, wageCeiling: null, applyCeiling: false, threshold: null, taxYear: '', regime: '', source: 'Confirm applicability and periodicity before activation', status: 'Draft', effectiveFrom: '2026-04-01', effectiveTo: null },
+        { id: 'RULE-TDS-2026-DEMO', code: 'TDS', name: 'Salary tax withholding (Tax Year 2026–27)', jurisdiction: 'India', companyId: 'ALL', employeeRate: null, employerRate: null, wageCeiling: null, applyCeiling: false, threshold: null, taxYear: '2026-27', regime: 'Default', source: 'Configure verified annual tax rules and employee declarations', status: 'Draft', effectiveFrom: '2026-04-01', effectiveTo: '2027-03-31' }
+      ],
       components: [
-        { code: 'BASIC', name: 'Basic', type: 'Earning', calc: 'Structure % of gross', taxable: true, active: true },
-        { code: 'HRA', name: 'HRA', type: 'Earning', calc: 'Structure % of basic', taxable: true, active: true },
-        { code: 'SPL', name: 'Special Allowance', type: 'Earning', calc: 'Balancing component', taxable: true, active: true },
-        { code: 'OTH', name: 'Other Allowances', type: 'Earning', calc: 'Fixed (structure)', taxable: true, active: true },
-        { code: 'BONUS', name: 'Bonus', type: 'Earning', calc: 'Variable – payroll input', taxable: true, active: true },
-        { code: 'INC', name: 'Incentives', type: 'Earning', calc: 'Variable – payroll input', taxable: true, active: true },
-        { code: 'ARR', name: 'Arrears', type: 'Earning', calc: 'Variable – payroll input', taxable: true, active: true },
-        { code: 'PF', name: 'Provident Fund', type: 'Deduction', calc: 'Payroll config (PF)', taxable: false, active: true },
-        { code: 'ESI', name: 'ESI', type: 'Deduction', calc: 'Payroll config (ESI)', taxable: false, active: true },
-        { code: 'PT', name: 'Professional Tax', type: 'Deduction', calc: 'Payroll config (PT slabs)', taxable: false, active: true },
-        { code: 'TDS', name: 'TDS', type: 'Deduction', calc: 'Payroll config (TDS – illustrative flat %)', taxable: false, active: true },
-        { code: 'OTHD', name: 'Other Deductions', type: 'Deduction', calc: 'Variable – payroll input', taxable: false, active: true }],
+        { code: 'BASIC', name: 'Basic', type: 'Earning', calc: 'Structure % of gross', taxable: true, taxTreatment: 'Taxable', pfWage: true, esiWage: true, bonusWage: true, gratuityWage: true, ctcIncluded: true, payslipOrder: 10, effectiveFrom: '2026-04-01', active: true },
+        { code: 'HRA', name: 'House Rent Allowance', type: 'Earning', calc: 'Structure-defined amount', taxable: true, taxTreatment: 'Regime dependent', pfWage: false, esiWage: true, bonusWage: false, gratuityWage: false, ctcIncluded: true, payslipOrder: 20, effectiveFrom: '2026-04-01', active: true },
+        { code: 'CONV', name: 'Conveyance Allowance', type: 'Earning', calc: 'Structure-defined amount', taxable: true, taxTreatment: 'Configure per applicable rules', pfWage: false, esiWage: true, bonusWage: false, gratuityWage: false, ctcIncluded: true, payslipOrder: 30, effectiveFrom: '2026-04-01', active: true },
+        { code: 'SPL', name: 'Special Allowance', type: 'Earning', calc: 'Balancing component', taxable: true, taxTreatment: 'Taxable', pfWage: false, esiWage: true, bonusWage: false, gratuityWage: false, ctcIncluded: true, payslipOrder: 50, effectiveFrom: '2026-04-01', active: true },
+        { code: 'OTH', name: 'Other Allowances', type: 'Earning', calc: 'Fixed (structure)', taxable: true, taxTreatment: 'Taxable', pfWage: false, esiWage: true, bonusWage: false, gratuityWage: false, ctcIncluded: true, payslipOrder: 40, effectiveFrom: '2026-04-01', active: true },
+        { code: 'BONUS', name: 'Bonus', type: 'Earning', calc: 'Variable – payroll input', taxable: true, taxTreatment: 'Taxable', pfWage: false, esiWage: true, bonusWage: false, gratuityWage: false, ctcIncluded: true, payslipOrder: 60, effectiveFrom: '2026-04-01', active: true },
+        { code: 'INC', name: 'Incentives', type: 'Earning', calc: 'Variable – payroll input', taxable: true, taxTreatment: 'Taxable', pfWage: false, esiWage: true, bonusWage: false, gratuityWage: false, ctcIncluded: true, payslipOrder: 70, effectiveFrom: '2026-04-01', active: true },
+        { code: 'ARR', name: 'Arrears', type: 'Earning', calc: 'Variable – payroll input', taxable: true, taxTreatment: 'Taxable', pfWage: false, esiWage: true, bonusWage: false, gratuityWage: false, ctcIncluded: true, payslipOrder: 80, effectiveFrom: '2026-04-01', active: true },
+        { code: 'PF', name: 'Provident Fund', type: 'Employee Deduction', calc: 'Payroll config (PF)', taxable: false, taxTreatment: 'Pre-tax deduction', pfWage: false, esiWage: false, bonusWage: false, gratuityWage: false, ctcIncluded: false, payslipOrder: 110, effectiveFrom: '2026-04-01', active: true },
+        { code: 'ESI', name: 'ESI', type: 'Employee Deduction', calc: 'Payroll config (ESI)', taxable: false, taxTreatment: 'Pre-tax deduction', pfWage: false, esiWage: false, bonusWage: false, gratuityWage: false, ctcIncluded: false, payslipOrder: 120, effectiveFrom: '2026-04-01', active: true },
+        { code: 'PT', name: 'Professional Tax', type: 'Employee Deduction', calc: 'Payroll config (PT slabs)', taxable: false, taxTreatment: 'Pre-tax deduction', pfWage: false, esiWage: false, bonusWage: false, gratuityWage: false, ctcIncluded: false, payslipOrder: 130, effectiveFrom: '2026-04-01', active: true },
+        { code: 'TDS', name: 'TDS', type: 'Employee Deduction', calc: 'Payroll config (TDS – illustrative flat %)', taxable: false, taxTreatment: 'Withholding', pfWage: false, esiWage: false, bonusWage: false, gratuityWage: false, ctcIncluded: false, payslipOrder: 140, effectiveFrom: '2026-04-01', active: true },
+        { code: 'OTHD', name: 'Other Deductions', type: 'Employee Deduction', calc: 'Variable – payroll input', taxable: false, taxTreatment: 'Pre-tax deduction', pfWage: false, esiWage: false, bonusWage: false, gratuityWage: false, ctcIncluded: false, payslipOrder: 150, effectiveFrom: '2026-04-01', active: true }],
       settlement: { encashmentEnabled: true, encashableTypes: ['EL'], encashBasis: 'BASIC', encashDivisor: 30, maxEncashDays: 30, noticeRecoveryEnabled: true, defaultAssetRecovery: 2500 },
       integrations: {
         leave: { name: 'Leave Management Application', baseUrl: 'https://leave.laila.internal/api/v1', auth: 'API Key', apiKey: 'lm_live_••••••••3f2a', interval: 30, enabled: true },

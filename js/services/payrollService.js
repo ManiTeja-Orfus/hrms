@@ -7,20 +7,56 @@ const SalaryService = {
   /* Splits monthly gross into components using the structure's configurable rules. */
   breakdown(structureId, gross) {
     const st = this.structure(structureId) || { basicPct: 50, hraPct: 40, otherFixed: 0 };
+    if (st.monthlyGross && Array.isArray(st.componentRules)) return this.calculateRules(st.componentRules, st.monthlyGross);
     gross = Math.round(Number(gross) || 0);
+    if (Array.isArray(st.componentRules) && st.componentRules.length) {
+      return this.calculateRules(st.componentRules, gross);
+    }
     const BASIC = Math.round(gross * st.basicPct / 100);
     const HRA = Math.round(BASIC * st.hraPct / 100);
     const OTH = Math.max(0, Math.min(st.otherFixed || 0, gross - BASIC - HRA));
     const SPL = Math.max(0, gross - BASIC - HRA - OTH);
     return { BASIC, HRA, SPL, OTH };
   },
-  employerCost(components) {
-    const p = (Settings.get().payroll) || {}; let pf = 0, esi = 0; const gross = U.sumObj(components);
-    if (p.pf && p.pf.enabled) pf = Math.round((p.pf.applyCeiling ? Math.min(components.BASIC || 0, p.pf.wageCeiling) : (components.BASIC || 0)) * p.pf.employerRate / 100);
-    if (p.esi && p.esi.enabled && gross <= p.esi.threshold) esi = Math.round(gross * p.esi.employerRate / 100);
+  calculateRules(rules, gross) {
+    const out = {}, total = Math.max(0, Math.round(Number(gross) || 0));
+    (rules || []).filter(r => r.active !== false).slice().sort((a, b) => (a.method === 'balance' ? 1 : 0) - (b.method === 'balance' ? 1 : 0)).forEach(r => {
+      const remaining = Math.max(0, total - U.sumObj(out)); let amount = 0;
+      if (r.method === 'percentGross') amount = Math.round(total * (+r.value || 0) / 100);
+      else if (r.method === 'percentComponent') amount = Math.round((out[r.baseCode] || 0) * (+r.value || 0) / 100);
+      else if (r.method === 'fixed') amount = Math.round(+r.value || 0);
+      else if (r.method === 'balance') amount = remaining;
+      out[r.code] = Math.min(remaining, Math.max(0, amount));
+    });
+    return out;
+  },
+  wageBase(components, flag, fallbackCode, date) {
+    const masters = this.components();
+    const configured = Object.entries(components || {}).filter(([code]) => { const c = masters.find(x => x.code === code); return c && c[flag] && (!date || (!c.effectiveFrom || c.effectiveFrom <= date) && (!c.effectiveTo || c.effectiveTo >= date)); });
+    if (configured.length) return U.sum(configured, ([, amount]) => amount);
+    return fallbackCode ? Number((components || {})[fallbackCode] || 0) : U.sumObj(components);
+  },
+  employerCost(components, companyId, date, locationId) {
+    const p = PayrollService.cfg(companyId, date, locationId); let pf = 0, esi = 0;
+    const pfBase = this.wageBase(components, 'pfWage', 'BASIC', date), esiBase = this.wageBase(components, 'esiWage', null, date);
+    if (p.pf && p.pf.enabled) pf = Math.round((p.pf.applyCeiling ? Math.min(pfBase, p.pf.wageCeiling) : pfBase) * p.pf.employerRate / 100);
+    if (p.esi && p.esi.enabled && esiBase <= p.esi.threshold) esi = Math.round(esiBase * p.esi.employerRate / 100);
     return { pf, esi };
   },
-  ctc(rec) { if (!rec) return 0; const ec = this.employerCost(rec.components); return (rec.gross + ec.pf + ec.esi) * 12; },
+  packageBenefits(rec) {
+    if (!rec) return [];
+    if (Array.isArray(rec.employerBenefits)) return rec.employerBenefits;
+    const st = this.structure(rec.structureId);
+    return st && Array.isArray(st.employerBenefits) ? st.employerBenefits : [];
+  },
+  ctc(rec) {
+    if (!rec) return 0;
+    if (rec.ctcAnnual != null) return rec.ctcAnnual;
+    const benefits = this.packageBenefits(rec);
+    if (benefits.length) return benefits.reduce((n, b) => n + (+b.annual || (+b.monthly || 0) * 12), 0) + rec.gross * 12;
+    const e = EmployeeService.get(rec.empId); const ec = this.employerCost(rec.components, e && e.companyId, rec.effectiveFrom, e && e.locationId);
+    return (rec.gross + ec.pf + ec.esi) * 12;
+  },
   history(empId) { return DB.where('salaries', s => s.empId === empId).sort((a, b) => a.effectiveFrom < b.effectiveFrom ? 1 : (a.effectiveFrom > b.effectiveFrom ? -1 : (a.createdAt < b.createdAt ? 1 : -1))); },
   current(empId) { return DB.all('salaries').find(s => s.empId === empId && s.status === 'Active'); },
   effectiveOn(empId, date) {
@@ -29,7 +65,8 @@ const SalaryService = {
   pending(empId) { return DB.all('salaries').filter(s => s.empId === empId && ['Pending Approval', 'Scheduled'].includes(s.status)); },
   newRecord(empId, structureId, gross, effectiveFrom, reason, status) {
     const prev = this.current(empId);
-    return { id: 'SAL-' + DB.seq('SAL', 5), empId, structureId, gross: Math.round(gross), components: this.breakdown(structureId, gross), effectiveFrom, effectiveTo: null, status, reason, revisionPct: prev ? Math.round((gross - prev.gross) / prev.gross * 1000) / 10 : null, prevGross: prev ? prev.gross : null, createdBy: App.user ? App.user.name : 'System', createdAt: U.now(), history: [] };
+    const st = this.structure(structureId) || {}; gross = Math.round(st.monthlyGross || gross);
+    return { id: 'SAL-' + DB.seq('SAL', 5), empId, structureId, gross, components: this.breakdown(structureId, gross), employerBenefits: st.employerBenefits ? JSON.parse(JSON.stringify(st.employerBenefits)) : [], ctcAnnual: st.ctcAnnual || null, ctcMonthly: st.ctcMonthly || null, effectiveFrom, effectiveTo: null, status, reason, revisionPct: prev ? Math.round((gross - prev.gross) / prev.gross * 1000) / 10 : null, prevGross: prev ? prev.gross : null, createdBy: App.user ? App.user.name : 'System', createdAt: U.now(), history: [] };
   },
   assignInitial(empId, structureId, gross, effectiveFrom, reason) {
     const r = this.newRecord(empId, structureId, gross, effectiveFrom, reason || 'Initial salary', 'Active');
@@ -68,7 +105,26 @@ const PayrollService = {
   STATUSES: ['Draft', 'Processing', 'Review', 'Pending Approval', 'Approved', 'Finalized'],
   STEPS: ['Create Payroll Run', 'Fetch Employee Data', 'Fetch Attendance', 'Fetch Approved Leave', 'Retrieve Salary Structures', 'Calculate Payable Days',
     'Calculate LOP', 'Calculate Earnings', 'Calculate Deductions', 'Calculate Net Pay', 'Validate Payroll', 'Review Exceptions'],
-  cfg() { return Settings.get().payroll; },
+  profile(companyId, date, locationId) {
+    return (Settings.get().payrollProfiles || []).filter(x => x.companyId === companyId && (x.locationId === locationId || x.locationId === 'ALL') && x.effectiveFrom <= date && (!x.effectiveTo || x.effectiveTo >= date) && x.status === 'Active').sort((a, b) => (a.locationId === locationId ? -1 : 0) - (b.locationId === locationId ? -1 : 0) || b.effectiveFrom.localeCompare(a.effectiveFrom))[0] || null;
+  },
+  cfg(companyId, date, locationId) {
+    const base = Settings.get().payroll;
+    if (!companyId) return base;
+    date = date || U.today();
+    const profile = this.profile(companyId, date, locationId);
+    const cfg = Object.assign({}, base, { pf: Object.assign({}, base.pf), esi: Object.assign({}, base.esi), pt: Object.assign({}, base.pt) });
+    const rules = (Settings.get().statutoryRules || []).filter(r => r.status === 'Active' && r.effectiveFrom <= date && (!r.effectiveTo || r.effectiveTo >= date) && (r.companyId === companyId || r.companyId === 'ALL') && (['PT', 'LWF'].includes(r.code) ? !!profile && r.jurisdiction === profile.state : r.jurisdiction === 'India'));
+    const get = code => rules.filter(r => r.code === code).sort((a, b) => (a.companyId === companyId ? -1 : 0) - (b.companyId === companyId ? -1 : 0) || b.effectiveFrom.localeCompare(a.effectiveFrom))[0];
+    const pf = get('PF'); if (pf) cfg.pf = Object.assign({}, cfg.pf, { enabled: true, employeeRate: pf.employeeRate ?? cfg.pf.employeeRate, employerRate: pf.employerRate ?? cfg.pf.employerRate, wageCeiling: pf.wageCeiling ?? cfg.pf.wageCeiling, applyCeiling: !!pf.applyCeiling });
+    const esi = get('ESI'); if (esi) cfg.esi = Object.assign({}, cfg.esi, { enabled: true, employeeRate: esi.employeeRate ?? cfg.esi.employeeRate, employerRate: esi.employerRate ?? cfg.esi.employerRate, threshold: esi.threshold ?? cfg.esi.threshold });
+    const pt = get('PT'); if (pt && pt.slabs && pt.slabs.length) cfg.pt = Object.assign({}, cfg.pt, { enabled: true, slabs: pt.slabs.slice().sort((a, b) => (a.upto ?? Infinity) - (b.upto ?? Infinity)) });
+    if (profile && profile.calendarId) {
+      const calendar = (Settings.get().payCalendars || []).find(c => c.id === profile.calendarId && c.status === 'Active' && c.effectiveFrom <= date && (!c.effectiveTo || c.effectiveTo >= date));
+      if (calendar) cfg.lopBasis = calendar.lopBasis;
+    }
+    return cfg;
+  },
   runs() { return Perm.scope(DB.all('payrolls')).sort((a, b) => (b.year * 100 + b.month) - (a.year * 100 + a.month) || (a.companyId < b.companyId ? -1 : 1)); },
   get(id) { return DB.find('payrolls', id); },
   editable(run) { return ['Draft', 'Review'].includes(run.status); },
@@ -88,7 +144,8 @@ const PayrollService = {
   },
 
   calcLine(emp, run) {
-    const cfg = this.cfg(); const y = run.year, m = run.month, dim = U.dim(y, m), ms = U.monthStart(y, m), me = U.monthEnd(y, m);
+    const y = run.year, m = run.month, dim = U.dim(y, m), ms = U.monthStart(y, m), me = U.monthEnd(y, m);
+    const cfg = this.cfg(emp.companyId, ms, emp.locationId);
     const sal = this.salaryFor(emp.id, ms, me);
     const att = AttendanceService.summary(emp, y, m);
     const lv = LeaveService.monthSummary(emp.id, y, m);
@@ -106,8 +163,10 @@ const PayrollService = {
     if (adj.bonus) earnings.BONUS = +adj.bonus; if (adj.incentive) earnings.INC = +adj.incentive; if (adj.arrears) earnings.ARR = +adj.arrears;
     const grossEarned = U.sumObj(earnings); const fullGross = sal ? sal.gross : 0;
     const ded = {};
-    if (sal && cfg.pf.enabled) { const base = cfg.pf.applyCeiling ? Math.min(earnings.BASIC || 0, cfg.pf.wageCeiling) : (earnings.BASIC || 0); ded.PF = Math.round(base * cfg.pf.employeeRate / 100); }
-    if (sal && cfg.esi.enabled && fullGross <= cfg.esi.threshold) ded.ESI = Math.ceil(grossEarned * cfg.esi.employeeRate / 100);
+    const fullEsiWage = SalaryService.wageBase(sal ? sal.components : {}, 'esiWage', null, ms);
+    const earnedPfWage = SalaryService.wageBase(earnings, 'pfWage', 'BASIC', ms), earnedEsiWage = SalaryService.wageBase(earnings, 'esiWage', null, ms);
+    if (sal && cfg.pf.enabled) { const base = cfg.pf.applyCeiling ? Math.min(earnedPfWage, cfg.pf.wageCeiling) : earnedPfWage; ded.PF = Math.round(base * cfg.pf.employeeRate / 100); }
+    if (sal && cfg.esi.enabled && fullEsiWage <= cfg.esi.threshold) ded.ESI = Math.ceil(earnedEsiWage * cfg.esi.employeeRate / 100);
     if (sal && cfg.pt.enabled && grossEarned > 0) { const sl = cfg.pt.slabs.find(s => s.upto == null || grossEarned <= s.upto); ded.PT = sl ? sl.amount : 0; }
     if (sal && cfg.tds.enabled && fullGross * 12 > cfg.tds.annualThreshold) ded.TDS = Math.round(grossEarned * cfg.tds.rate / 100);
     if (adj.otherDeduction) ded.OTHD = +adj.otherDeduction;
